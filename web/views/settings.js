@@ -946,34 +946,46 @@ export function mount(root, ctx, route) {
       style: ALERT_BOX_STYLE,
     });
 
-    const startBtn = button("启动服务", {
-      variant: "secondary",
-      icon: "play",
-      testId: "service-start",
-      onClick: () => void runServiceAction("start", startBtn),
-    });
-    const stopBtn = button("停止服务", {
-      variant: "ghost",
-      className: "el-btn--danger-ghost",
-      icon: "stop",
-      testId: "service-stop",
-      onClick: () => void runServiceAction("stop", stopBtn),
-    });
-    const restartBtn = button("重启服务", {
-      variant: "secondary",
-      icon: "refresh",
-      testId: "service-restart",
-      onClick: () => void runServiceAction("restart", restartBtn),
-    });
-    serviceButtons = [startBtn, stopBtn, restartBtn];
-
-    const actions = el(
-      "div",
-      { class: "el-hstack el-wrap el-gap-8 el-settings-service-actions" },
-      startBtn,
-      stopBtn,
-      restartBtn,
-    );
+    // Core lifecycle belongs to systemd/OpenRC in real mode. The plugin only
+    // reads and displays Core state and must never stop the collector.
+    const mockMode = !client || client.adapterKind === "mock";
+    let actions;
+    if (mockMode) {
+      const startBtn = button("启动服务", {
+        variant: "secondary",
+        icon: "play",
+        testId: "service-start",
+        onClick: () => void runServiceAction("start", startBtn),
+      });
+      const stopBtn = button("停止服务", {
+        variant: "ghost",
+        className: "el-btn--danger-ghost",
+        icon: "stop",
+        testId: "service-stop",
+        onClick: () => void runServiceAction("stop", stopBtn),
+      });
+      const restartBtn = button("重启服务", {
+        variant: "secondary",
+        icon: "refresh",
+        testId: "service-restart",
+        onClick: () => void runServiceAction("restart", restartBtn),
+      });
+      serviceButtons = [startBtn, stopBtn, restartBtn];
+      actions = el(
+        "div",
+        { class: "el-hstack el-wrap el-gap-8 el-settings-service-actions" },
+        startBtn,
+        stopBtn,
+        restartBtn,
+      );
+    } else {
+      serviceButtons = [];
+      actions = el(
+        "div",
+        { class: "el-settings-hint", testId: "service-managed-note" },
+        "核心进程由 systemd 或 OpenRC 独立管理。插件只展示运行状态；启动、停止与重启请使用系统服务命令，关闭本页面或 GoDesk 不会中断采集。",
+      );
+    }
 
     serviceFeedbackRef = el("div", {
       class: "el-settings-service-feedback",
@@ -2412,23 +2424,30 @@ export function mount(root, ctx, route) {
       "aria-label": "Mock 场景切换",
     });
 
-    const scenarioBlock = el(
-      "div",
-      { class: "el-settings-scenario-block" },
-      el(
+    const mockMode = !client || client.adapterKind === "mock";
+    const scenarioBlock = mockMode
+      ? el(
         "div",
-        { class: "el-hstack el-wrap el-gap-6 el-settings-subheading" },
-        fixedIcon("sparkles", 14),
-        el("span", null, "Mock 场景模拟"),
-      ),
-      el(
+        { class: "el-settings-scenario-block" },
+        el(
+          "div",
+          { class: "el-hstack el-wrap el-gap-6 el-settings-subheading" },
+          fixedIcon("sparkles", 14),
+          el("span", null, "Mock 场景模拟"),
+        ),
+        el(
+          "div",
+          { class: "el-settings-hint" },
+          "切换场景会重建 Mock 配置、运行态与草稿，并重新加载当前视图；用于验证正常、通信异常、核心离线、存储降级与空配置。",
+        ),
+        scenarioHost,
+        scenarioStatusRef,
+      )
+      : el(
         "div",
-        { class: "el-settings-hint" },
-        "切换场景会重建 Mock 配置、运行态与草稿，并重新加载当前视图；用于验证正常、通信异常、核心离线、存储降级与空配置。",
-      ),
-      scenarioHost,
-      scenarioStatusRef,
-    );
+        { class: "el-settings-hint", testId: "settings-realtime-note" },
+        "实时模式：数据直接来自 EdgeLink Core，Mock 场景仅作为显式开发入口（?adapter=mock）。",
+      );
 
     body.append(
       themeRow,

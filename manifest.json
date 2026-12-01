@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "de.jianwang.edgelink",
   "name": "EdgeLink Workbench",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minHostVersion": "0.1.0",
   "hostApi": { "min": 1, "max": 1 },
   "description": "Industrial edge gateway configuration, monitoring, diagnostics, and forwarding workbench for EdgeLink.",
@@ -27,7 +27,7 @@
       "type": "string",
       "default": "http://127.0.0.1:8080",
       "label": "EdgeLink Core API URL",
-      "description": "Local EdgeLink core service address reserved for the HTTP data adapter."
+      "description": "Same-host EdgeLink Core base URL used by the Lua proxy (default http://127.0.0.1:8080)."
     }
   },
   "locales": {
@@ -37,7 +37,7 @@
       "config": {
         "coreApiUrl": {
           "label": "EdgeLink 核心 API 地址",
-          "description": "预留给 HTTP 数据适配器的本地核心服务地址。"
+          "description": "同机 EdgeLink 核心服务地址，Lua 代理按此转发（默认 http://127.0.0.1:8080）。"
         }
       }
     }

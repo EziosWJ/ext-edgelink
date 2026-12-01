@@ -4276,48 +4276,124 @@ export function mount(root, ctx, route) {
       return;
     }
     const device = state.device;
-    const versions = state.templates
-      .filter((template) => template.id === device.template_id)
-      .map((template) => template.version)
-      .sort(compareVersions);
-    if (!versions.includes(device.template_version)) versions.push(device.template_version);
+    // v0.7 only opens the device name for editing. Slave ID and template
+    // version changes stay out of the single-editor acceptance scope.
     const nameInput = input({
       value: device.name,
       testId: "device-edit-name",
       required: true,
       ariaLabel: "设备名称",
     });
-    const slaveInput = input({
-      type: "number",
-      value: String(device.slave_id),
-      min: 1,
-      max: 247,
-      step: 1,
-      mono: true,
-      testId: "device-edit-slave",
-      ariaLabel: "Slave ID",
-    });
-    const versionSelect = select({
-      options: versions.map((version) => ({ value: version, label: `v${version}` })),
-      value: device.template_version,
-      testId: "device-edit-template-version",
-      ariaLabel: "模板版本",
-    });
     const errorBox = formErrorNode("device-edit-error");
+    const conflictText = el("div", { class: "el-settings-hint" }, "");
+    const conflictBox = el(
+      "div",
+      {
+        class: "el-settings-inline-alert",
+        testId: "device-edit-conflict",
+        role: "status",
+        hidden: true,
+      },
+      el("strong", null, "草稿基线冲突（409）"),
+      conflictText,
+    );
     const content = el(
       "div",
       { class: "el-vstack el-gap-12" },
       errorBox,
+      conflictBox,
       field("设备名称", nameInput, { required: true }),
-      formGrid(
-        field("Slave ID", slaveInput, { required: true, hint: "1–247，同一通道内唯一" }),
-        field("模板版本", versionSelect, { required: true, hint: "版本变更只写入草稿，发布后生效。" }),
-      ),
-      el("div", { class: "el-caption el-muted" }, `设备 ID ${device.id} 与所属通道 ${device.channel_name || device.channel_id} 保持不变。`),
+      el("div", { class: "el-caption el-muted" }, `仅设备名称可编辑；设备 ID ${device.id}、Slave ID ${device.slave_id} 与通道 ${device.channel_name || device.channel_id} 保持不变。`),
     );
+
+    let baseRevision = state.draft && state.draft.base_revision !== undefined
+      ? Number(state.draft.base_revision)
+      : null;
+    void dataClient.config.getStatus()
+      .then((status) => {
+        if (alive() && status && status.base_revision !== undefined) baseRevision = Number(status.base_revision);
+      })
+      .catch(() => {});
+
+    let submitButton = null;
+    let busy = false;
+
+    async function rebaseAfterConflict() {
+      // Refresh the running revision and the shared draft, then wait for the
+      // operator to confirm the retry. The typed name stays in the input.
+      try {
+        await dataClient.config.resolveConflict("merge");
+      } catch (error) {
+        console.warn("[devices] 冲突草稿合并失败，尝试刷新草稿", error);
+        try {
+          await dataClient.config.discardDraft();
+        } catch (discardError) {
+          console.warn("[devices] 丢弃冲突草稿失败", discardError);
+        }
+      }
+      const refreshed = await dataClient.config.getStatus().catch(() => null);
+      if (refreshed && refreshed.base_revision !== undefined) baseRevision = Number(refreshed.base_revision);
+      const base = refreshed ? refreshed.base_revision : "—";
+      const active = refreshed ? refreshed.active_revision : "—";
+      conflictText.textContent =
+        `运行版本已刷新到 Rev #${active}，草稿基线为 Rev #${base}。你输入的名称「${nameInput.value.trim()}」已保留；点击“保存草稿”确认以刷新后的草稿为底稿重新提交。`;
+      conflictBox.hidden = false;
+      ctx.refreshShell();
+      toast("运行版本已变化，输入已保留；请确认后重新提交。", { tone: "warning", title: "409 冲突" });
+    }
+
+    async function submitDraft(handle) {
+      if (busy) return;
+      setFormError(errorBox, "");
+      const name = nameInput.value.trim();
+      if (!name) {
+        setFormError(errorBox, "设备名称不能为空。");
+        nameInput.focus();
+        return;
+      }
+      busy = true;
+      if (submitButton) setBusy(submitButton, true);
+      try {
+        const edits = [{ path: `devices.${device.id}.name`, value: name }];
+        await dataClient.config.saveDraft(
+          baseRevision === null ? edits : { edits, base_revision: baseRevision },
+        );
+        if (!alive()) return;
+        conflictBox.hidden = true;
+        let validationMessage = "校验通过";
+        try {
+          const validation = await dataClient.config.validateDraft();
+          if (validation && Array.isArray(validation.errors) && validation.errors.length > 0) {
+            validationMessage = `校验发现 ${validation.errors.length} 个错误，请在草稿抽屉查看`;
+          } else if (validation && Array.isArray(validation.warnings) && validation.warnings.length > 0) {
+            validationMessage = `校验通过，含 ${validation.warnings.length} 个警告`;
+          }
+        } catch (error) {
+          console.warn("[devices] 设备草稿校验失败", error);
+          validationMessage = "校验请求失败";
+        }
+        toast(`设备草稿已保存；${validationMessage}`, { tone: "success", title: "草稿已更新" });
+        ctx.refreshShell();
+        handle.close();
+        await loadAll({ full: true, forceTemplates: false });
+      } catch (error) {
+        if (error && (error.status === 409 || error.code === "REVISION_CONFLICT")) {
+          console.warn("[devices] 设备草稿基线冲突", error);
+          await rebaseAfterConflict();
+          return;
+        }
+        console.warn("[devices] 设备草稿保存失败", error);
+        setFormError(errorBox, error && error.message ? error.message : "设备草稿保存失败。");
+        toastError(error, "设备草稿保存失败", "草稿写入失败");
+      } finally {
+        busy = false;
+        if (submitButton && submitButton.isConnected) setBusy(submitButton, false);
+      }
+    }
+
     const modal = openModal({
       title: "编辑设备草稿",
-      description: "修改名称、Slave ID 或模板版本，保存后执行草稿校验。",
+      description: "仅修改设备名称；保存后执行草稿校验，再由草稿抽屉统一查看差异并发布。",
       content,
       width: 520,
       testId: "device-edit-modal",
@@ -4329,66 +4405,8 @@ export function mount(root, ctx, route) {
           icon: "save",
           testId: "device-edit-submit",
           onClick: (handle, event) => {
-            const submit = event && event.currentTarget;
-            void (async () => {
-              setFormError(errorBox, "");
-              const name = nameInput.value.trim();
-              const slaveId = Number(slaveInput.value);
-              const version = versionSelect.value;
-              if (!name) {
-                setFormError(errorBox, "设备名称不能为空。");
-                nameInput.focus();
-                return;
-              }
-              if (!Number.isInteger(slaveId) || slaveId < 1 || slaveId > 247) {
-                setFormError(errorBox, "Slave ID 必须在 1–247 范围内。");
-                slaveInput.focus();
-                return;
-              }
-              const occupied = ((state.topology && state.topology.devices) || []).find(
-                (item) => item.id !== device.id && item.channel_id === device.channel_id && Number(item.slave_id) === slaveId,
-              );
-              if (occupied) {
-                setFormError(errorBox, `该通道的 Slave ID ${slaveId} 已被 ${occupied.name}（${occupied.id}）占用。`);
-                slaveInput.focus();
-                return;
-              }
-              if (!versions.includes(version)) {
-                setFormError(errorBox, "所选模板版本不可用。");
-                return;
-              }
-              if (submit) setBusy(submit, true);
-              try {
-                await dataClient.config.saveDraft([
-                  { path: `devices.${device.id}.name`, value: name },
-                  { path: `devices.${device.id}.slave_id`, value: slaveId },
-                  { path: `devices.${device.id}.template_version`, value: version },
-                ]);
-                if (!alive()) return;
-                let validationMessage = "校验通过";
-                try {
-                  const validation = await dataClient.config.validateDraft();
-                  if (validation && Array.isArray(validation.errors) && validation.errors.length > 0) {
-                    validationMessage = `校验发现 ${validation.errors.length} 个错误，请在草稿抽屉查看`;
-                  } else if (validation && Array.isArray(validation.warnings) && validation.warnings.length > 0) {
-                    validationMessage = `校验通过，含 ${validation.warnings.length} 个警告`;
-                  }
-                } catch (error) {
-                  console.warn("[devices] 设备草稿校验失败", error);
-                  validationMessage = "校验请求失败";
-                }
-                toast(`设备草稿已保存；${validationMessage}`, { tone: "success", title: "草稿已更新" });
-                ctx.refreshShell();
-                handle.close();
-                await loadAll({ full: true, forceTemplates: false });
-              } catch (error) {
-                console.warn("[devices] 设备草稿保存失败", error);
-                setFormError(errorBox, error && error.message ? error.message : "设备草稿保存失败。");
-                toastError(error, "设备草稿保存失败", "草稿写入失败");
-              } finally {
-                if (submit && submit.isConnected) setBusy(submit, false);
-              }
-            })();
+            submitButton = event && event.currentTarget ? event.currentTarget : submitButton;
+            void submitDraft(handle);
           },
         },
       ],

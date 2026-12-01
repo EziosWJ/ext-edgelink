@@ -76,13 +76,21 @@ function wrapSync(fn) {
 /* 适配器选择                                                                  */
 /* -------------------------------------------------------------------------- */
 
+// GoDesk and Extension Host serve the page at /extensions/<id>/web/, where the
+// real Core adapter is the default. A raw static dev server (the existing mock
+// test suites) defaults to the mock; ?adapter=http forces the real adapter and
+// ?adapter=mock / ?mock=1 forces the mock anywhere.
 function readAdapterKind() {
   try {
-    if (typeof location === "undefined" || !location.search) return "mock";
-    const value = new URLSearchParams(location.search).get("adapter");
-    return value === "http" ? "http" : "mock";
+    if (typeof location === "undefined") return "http";
+    const params = new URLSearchParams(location.search || "");
+    const value = String(params.get("adapter") || "").toLowerCase();
+    if (value === "mock" || params.get("mock") === "1") return "mock";
+    if (value === "http") return "http";
+    const path = String(location.pathname || "");
+    return /\/extensions\/[^/]+\/web(\/|$)/.test(path) ? "http" : "mock";
   } catch {
-    return "mock";
+    return "http";
   }
 }
 

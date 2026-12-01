@@ -375,6 +375,7 @@ export function mount(root, ctx, route) {
   const rowMap = new Map();
   const subscriptions = [];
   let layoutUnsub = null;
+  let lastRecoveryAttempt = 0;
 
   const view = el("div", {
     class: "el-view",
@@ -1054,6 +1055,8 @@ export function mount(root, ctx, route) {
 
   function applyInteractiveState() {
     if (els.clearBtn) {
+      // Core owns the ring buffer and has no clear endpoint yet.
+      if (dc.adapterKind !== "mock") els.clearBtn.hidden = true;
       els.clearBtn.disabled =
         !state.ready ||
         state.scenario === "core_offline" ||
@@ -3306,7 +3309,15 @@ export function mount(root, ctx, route) {
   /* ------------------------------ 事件 ------------------------------ */
 
   function onTick() {
-    if (state.destroyed || !state.ready) return;
+    if (state.destroyed) return;
+    if (!state.ready) {
+      // Core may have been offline during the first load; retry quietly.
+      if (Date.now() - lastRecoveryAttempt > 3000) {
+        lastRecoveryAttempt = Date.now();
+        fire(loadInitial());
+      }
+      return;
+    }
     if (state.capture && state.capture.active) fire(pollCapture());
     if (
       state.activeTab === "stats" &&

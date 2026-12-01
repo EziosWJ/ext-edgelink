@@ -162,6 +162,8 @@ const state = {
   bannerKey: "",
   shellSeq: 0,
   shellTimer: null,
+  shellInFlight: false,
+  shellQueued: false,
   lastShellAt: 0,
   badgeInFlight: false,
   badgePending: false,
@@ -554,6 +556,17 @@ function buildMetric(label, title, href, ariaLabel) {
 }
 
 function buildScenarioSelect() {
+  if (dataClient.adapterKind !== "mock") {
+    return el(
+      "span",
+      {
+        class: "el-settings-hint el-scenario-live",
+        testId: "scenario-realtime",
+        title: "实时模式：数据来自 EdgeLink Core，Mock 场景仅在 ?adapter=mock 时可用",
+      },
+      "实时数据",
+    );
+  }
   const scenarios = Array.isArray(dataClient.scenarios) ? dataClient.scenarios : [];
   const options = scenarios.map((item) => ({
     value: item.id,
@@ -614,6 +627,7 @@ function syncScenarioOptionLabels(control) {
 }
 
 function scenarioMenuItems() {
+  if (dataClient.adapterKind !== "mock") return [];
   const select = els.scenarioSelect;
   const options = select && Array.isArray(select.__scenarioOptions) ? select.__scenarioOptions : [];
   const items = [{ heading: "模拟场景" }];
@@ -1014,7 +1028,25 @@ function setActiveNav(name) {
 /* 壳层刷新与横幅                                                              */
 /* -------------------------------------------------------------------------- */
 
-async function refreshShell() {
+// One shell refresh at a time. While Core is unreachable the proxy request can
+// take seconds; without this guard every tick would start a new refresh and the
+// sequence check would discard every result, hiding the offline banner.
+function refreshShell() {
+  if (state.shellInFlight) {
+    state.shellQueued = true;
+    return Promise.resolve();
+  }
+  state.shellInFlight = true;
+  return refreshShellNow().finally(() => {
+    state.shellInFlight = false;
+    if (state.shellQueued && !state.cleanupStarted) {
+      state.shellQueued = false;
+      scheduleShellRefresh(0);
+    }
+  });
+}
+
+async function refreshShellNow() {
   state.lastShellAt = Date.now();
   const seq = ++state.shellSeq;
   const results = await Promise.allSettled([
@@ -1563,14 +1595,16 @@ function buildDraftDrawer() {
   const body = el("div", { class: "el-drawer-body" });
 
   const foot = el("div", { class: "el-drawer-foot" });
-  const simulateBtn = button("模拟外部发布（409）", {
-    variant: "ghost",
-    icon: "git-compare",
-    size: "sm",
-    testId: "drawer-conflict-simulate",
-    title: "使运行版本前进而草稿基线落后，用于演示 409 冲突",
-    onClick: () => void simulateConflict(),
-  });
+  const simulateBtn = dataClient.adapterKind === "mock"
+    ? button("模拟外部发布（409）", {
+      variant: "ghost",
+      icon: "git-compare",
+      size: "sm",
+      testId: "drawer-conflict-simulate",
+      title: "使运行版本前进而草稿基线落后，用于演示 409 冲突",
+      onClick: () => void simulateConflict(),
+    })
+    : null;
   const discardBtn = button("丢弃草稿", {
     variant: "ghost",
     icon: "trash",
@@ -1592,7 +1626,10 @@ function buildDraftDrawer() {
     testId: "drawer-publish",
     onClick: () => openPublishModal(),
   });
-  foot.append(simulateBtn, el("span", { class: "el-spacer", "aria-hidden": "true" }), discardBtn, validateBtn, publishBtn);
+  const footItems = simulateBtn
+    ? [simulateBtn, el("span", { class: "el-spacer", "aria-hidden": "true" }), discardBtn, validateBtn, publishBtn]
+    : [el("span", { class: "el-spacer", "aria-hidden": "true" }), discardBtn, validateBtn, publishBtn];
+  foot.append(...footItems);
 
   panel.append(head, tabsRoot, body, foot);
   root.append(scrim, panel);
@@ -2784,7 +2821,7 @@ async function submitPublish(commentInput, errorBox, confirmBtn, modal) {
 /* -------------------------------------------------------------------------- */
 
 function updateScenarioValue() {
-  if (!els.scenarioSelect) return;
+  if (!els.scenarioSelect || dataClient.adapterKind !== "mock") return;
   const value = state.scenario;
   if (!value) return;
   const options = Array.from(els.scenarioSelect.options || []);
@@ -2792,7 +2829,9 @@ function updateScenarioValue() {
 }
 
 function updateScenarioDisabled(disabled) {
-  if (els.scenarioSelect) els.scenarioSelect.disabled = Boolean(disabled);
+  if (els.scenarioSelect && dataClient.adapterKind === "mock") {
+    els.scenarioSelect.disabled = Boolean(disabled);
+  }
 }
 
 async function switchScenario(id) {
@@ -3102,15 +3141,17 @@ async function boot() {
   // 先挂载视图，再读取壳层数据，避免慢适配器阻塞首屏。
   await render(route);
 
-  try {
-    const scenario = await dataClient.system.getScenario();
-    if (typeof scenario === "string" && scenario !== "") {
-      state.scenario = scenario;
-      updateScenarioValue();
-      updateMoreMenu();
+  if (dataClient.adapterKind === "mock") {
+    try {
+      const scenario = await dataClient.system.getScenario();
+      if (typeof scenario === "string" && scenario !== "") {
+        state.scenario = scenario;
+        updateScenarioValue();
+        updateMoreMenu();
+      }
+    } catch (error) {
+      /* 适配器未提供场景信息时保持默认值 */
     }
-  } catch (error) {
-    /* 适配器未提供场景信息时保持默认值 */
   }
 
   await refreshShell();
