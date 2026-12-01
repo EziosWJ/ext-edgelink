@@ -1,0 +1,12 @@
+# Build and test artifacts
+.workflow/
+dist/
+ext-data/
+.ext/
+tests/screenshots/
+tests/reports/
+node_modules/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db

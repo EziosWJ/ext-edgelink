@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="EdgeLink Workbench">
+  <rect width="48" height="48" rx="10" fill="#0D2333"/>
+  <path d="M6 15.5h8M6 24h8M6 32.5h8" stroke="#4FD1C5" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="6.5" cy="15.5" r="1.6" fill="#60CDFF"/>
+  <circle cx="6.5" cy="24" r="1.6" fill="#60CDFF"/>
+  <circle cx="6.5" cy="32.5" r="1.6" fill="#60CDFF"/>
+  <rect x="16" y="16" width="16" height="16" rx="3.5" fill="#123B4F" stroke="#60CDFF" stroke-width="2"/>
+  <path d="M21 24h6M24 21v6" stroke="#E7F6FF" stroke-width="2" stroke-linecap="round"/>
+  <path d="M32 24h5l5-6M37 24l5 6" stroke="#4FD1C5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="43" cy="18" r="2" fill="#4FD1C5"/>
+  <circle cx="43" cy="30" r="2" fill="#4FD1C5"/>
+</svg>

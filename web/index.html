@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN" data-theme-preference="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="EdgeLink 工业边缘采集网关工作台：运行概览、设备管理、设备模板、规则编排、数据管理、数据转发、从站映射、通信诊断与系统设置。">
+  <title>EdgeLink 工作台</title>
+  <script>
+    /* 首帧零闪烁：在样式表加载前确定主题与强调色。
+       优先读取同源 GoDesk 宿主 documentElement 的 data 属性，其次读取本地存储，
+       最后跟随 prefers-color-scheme；跨域宿主访问失败时静默回退。 */
+    (function () {
+      "use strict";
+      var THEMES = ["system", "light", "dark"];
+      var ACCENTS = ["blue", "iris", "teal", "amber", "rose"];
+      var THEME_KEY = "godesk-theme";
+      var ACCENT_KEY = "godesk-accent";
+      var root = document.documentElement;
+
+      function read(key) {
+        try {
+          return window.localStorage.getItem(key);
+        } catch (error) {
+          return null;
+        }
+      }
+      function isTheme(value) {
+        return typeof value === "string" && THEMES.indexOf(value) !== -1;
+      }
+      function isAccent(value) {
+        return typeof value === "string" && ACCENTS.indexOf(value) !== -1;
+      }
+
+      var hostTheme = null;
+      var hostPreference = null;
+      var hostAccent = null;
+      try {
+        if (window.parent && window.parent !== window) {
+          var data = window.parent.document.documentElement.dataset;
+          if (data.theme === "light" || data.theme === "dark") hostTheme = data.theme;
+          if (isTheme(data.themePreference)) hostPreference = data.themePreference;
+          if (isAccent(data.accent)) hostAccent = data.accent;
+        }
+      } catch (error) {
+        /* 跨域宿主：静默回退到本地配置。 */
+      }
+
+      var preference;
+      if (hostTheme) {
+        preference = hostPreference || hostTheme;
+      } else if (hostPreference) {
+        preference = hostPreference;
+      } else {
+        var stored = read(THEME_KEY);
+        preference = isTheme(stored) ? stored : "system";
+      }
+
+      var storedAccent = read(ACCENT_KEY);
+      var accent = hostAccent || (isAccent(storedAccent) ? storedAccent : "blue");
+
+      var prefersDark = false;
+      try {
+        prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      } catch (error) {
+        prefersDark = false;
+      }
+
+      var theme = hostTheme || (preference === "system" ? (prefersDark ? "dark" : "light") : preference);
+
+      root.dataset.theme = theme;
+      root.dataset.themePreference = preference;
+      root.dataset.accent = accent;
+    })();
+  </script>
+  <link rel="stylesheet" href="./fonts/fonts.css">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <div id="app"></div>
+  <noscript>
+    <p class="el-noscript">EdgeLink 工作台需要启用 JavaScript 才能运行。</p>
+  </noscript>
+</body>
+</html>

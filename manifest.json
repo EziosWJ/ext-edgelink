@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "de.jianwang.edgelink",
+  "name": "EdgeLink Workbench",
+  "version": "0.1.0",
+  "minHostVersion": "0.1.0",
+  "hostApi": { "min": 1, "max": 1 },
+  "description": "Industrial edge gateway configuration, monitoring, diagnostics, and forwarding workbench for EdgeLink.",
+  "author": {
+    "name": "Jian Wang",
+    "url": "https://jianwang.de"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/EziosWJ/ext-edgelink",
+  "icon": "web/icon.svg",
+  "categories": ["monitoring", "ops", "networking"],
+  "keywords": ["modbus", "gateway", "industrial", "telemetry", "diagnostics"],
+  "requirements": {
+    "os": ["linux"]
+  },
+  "entry": {
+    "web": "web/index.html",
+    "lua": "lua/init.lua"
+  },
+  "config": {
+    "coreApiUrl": {
+      "type": "string",
+      "default": "http://127.0.0.1:8080",
+      "label": "EdgeLink Core API URL",
+      "description": "Local EdgeLink core service address reserved for the HTTP data adapter."
+    }
+  },
+  "locales": {
+    "zh-CN": {
+      "name": "EdgeLink 工作台",
+      "description": "EdgeLink 工业边缘采集网关的配置、监控、诊断与数据转发可视化工作台。",
+      "config": {
+        "coreApiUrl": {
+          "label": "EdgeLink 核心 API 地址",
+          "description": "预留给 HTTP 数据适配器的本地核心服务地址。"
+        }
+      }
+    }
+  }
+}

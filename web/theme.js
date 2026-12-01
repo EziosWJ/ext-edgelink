@@ -1,0 +1,326 @@
+/**
+ * web/theme.js — EdgeLink 工作台外观（主题 + 强调色）同步。
+ *
+ * 事实来源优先级：
+ *  1. 同源 GoDesk 宿主 documentElement 的 `data-theme` / `data-theme-preference` /
+ *     `data-accent`，并通过 MutationObserver 实时跟随宿主切换；
+ *  2. 独立打开时 localStorage 的 `godesk-theme` / `godesk-accent`；
+ *  3. 都未配置时跟随 `prefers-color-scheme`。
+ *
+ * 手动切换始终持久化到 localStorage，并作为临时覆盖；嵌入同源宿主时只在本页生效，
+ * 宿主下一次外观属性变更会清除覆盖并重新接管。
+ */
+
+export const THEME_OPTIONS = [
+  { id: "system", label: "跟随系统" },
+  { id: "light", label: "浅色" },
+  { id: "dark", label: "深色" },
+];
+
+export const ACCENT_OPTIONS = [
+  { id: "blue", label: "系统蓝", light: "#0067C0", dark: "#60CDFF" },
+  { id: "iris", label: "鸢尾紫", light: "#6246B5", dark: "#BBA7FA" },
+  { id: "teal", label: "青碧", light: "#007C7B", dark: "#4FD1C5" },
+  { id: "amber", label: "琥珀", light: "#B45309", dark: "#FBBF24" },
+  { id: "rose", label: "玫瑰", light: "#BE185D", dark: "#F472B6" },
+];
+
+const THEME_KEY = "godesk-theme";
+const ACCENT_KEY = "godesk-accent";
+
+const THEME_IDS = new Set(THEME_OPTIONS.map((option) => option.id));
+const ACCENT_IDS = new Set(ACCENT_OPTIONS.map((option) => option.id));
+
+const docRoot = document.documentElement;
+const systemQuery = typeof window.matchMedia === "function"
+  ? window.matchMedia("(prefers-color-scheme: dark)")
+  : null;
+
+const listeners = new Set();
+/** 用户手动选择，优先于宿主直到宿主再次变更外观属性。 */
+const override = { theme: null, accent: null };
+
+let state = {
+  themePreference: "system",
+  resolvedTheme: "light",
+  accent: "blue",
+  syncedFromHost: false,
+};
+
+let ready = false;
+let globalBound = false;
+let hostRoot = null;
+let hostObserver = null;
+
+function isThemeId(value) {
+  return typeof value === "string" && THEME_IDS.has(value);
+}
+
+function isAccentId(value) {
+  return typeof value === "string" && ACCENT_IDS.has(value);
+}
+
+function readStored(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch (error) {
+    return null;
+  }
+}
+
+function persist(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (error) {
+    // 存储不可用（隐私模式等）时，本次会话内仍然生效。
+  }
+}
+
+function storedPreference() {
+  const stored = readStored(THEME_KEY);
+  if (isThemeId(stored)) return stored;
+  const firstPaint = docRoot.dataset.themePreference;
+  return isThemeId(firstPaint) ? firstPaint : "system";
+}
+
+function storedAccent() {
+  const stored = readStored(ACCENT_KEY);
+  if (isAccentId(stored)) return stored;
+  const firstPaint = docRoot.dataset.accent;
+  return isAccentId(firstPaint) ? firstPaint : "blue";
+}
+
+function systemResolved() {
+  return systemQuery && systemQuery.matches ? "dark" : "light";
+}
+
+/** 同源宿主根元素；跨域访问会抛错，此时返回 null。 */
+function getHostRoot() {
+  try {
+    if (window.parent === window) return null;
+    const parentDocument = window.parent.document;
+    return parentDocument ? parentDocument.documentElement : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function readHostState() {
+  if (!hostRoot) return null;
+  try {
+    const data = hostRoot.dataset;
+    if (!data) return null;
+    const theme = data.theme === "dark" ? "dark" : data.theme === "light" ? "light" : null;
+    const preference = isThemeId(data.themePreference) ? data.themePreference : null;
+    const accent = isAccentId(data.accent) ? data.accent : null;
+    if (!theme && !preference && !accent) return null;
+    return { theme, preference, accent };
+  } catch (error) {
+    return null;
+  }
+}
+
+function computeState() {
+  const host = hostRoot ? readHostState() : null;
+  const hostTheme = host ? host.theme : null;
+  const hostAccent = host ? host.accent : null;
+  const hostPreference = host ? host.preference : null;
+
+  let preference;
+  if (override.theme) preference = override.theme;
+  else if (hostPreference) preference = hostPreference;
+  else if (hostTheme) preference = hostTheme;
+  else preference = storedPreference();
+
+  const accent = override.accent || hostAccent || storedAccent();
+
+  let resolvedTheme;
+  if (override.theme) {
+    resolvedTheme = override.theme === "system" ? systemResolved() : override.theme;
+  } else if (hostTheme) {
+    resolvedTheme = hostTheme;
+  } else {
+    resolvedTheme = preference === "system" ? systemResolved() : preference;
+  }
+
+  return {
+    themePreference: preference,
+    resolvedTheme,
+    accent,
+    syncedFromHost: Boolean(hostTheme || hostPreference),
+  };
+}
+
+function applyState(next) {
+  docRoot.dataset.theme = next.resolvedTheme;
+  docRoot.dataset.themePreference = next.themePreference;
+  docRoot.dataset.accent = next.accent;
+}
+
+function notify() {
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.warn("[theme] 外观订阅回调失败", error);
+    }
+  }
+}
+
+let themeSuppressionFrame = null;
+
+/**
+ * 主题或强调色变化时，先短暂关闭全局过渡再写入新 token：
+ * 背景色过渡慢于文本色切换会形成 1–2 帧的低对比闪烁（例如白底白字）。
+ */
+function suppressThemeTransitions() {
+  docRoot.classList.add("el-theme-switching");
+  // 强制一次同步样式解析，确保新 token 在关闭过渡的状态下生效。
+  void docRoot.offsetWidth;
+  if (themeSuppressionFrame !== null) cancelAnimationFrame(themeSuppressionFrame);
+  themeSuppressionFrame = requestAnimationFrame(() => {
+    themeSuppressionFrame = requestAnimationFrame(() => {
+      themeSuppressionFrame = null;
+      docRoot.classList.remove("el-theme-switching");
+    });
+  });
+}
+
+function publish(next) {
+  const changed = next.themePreference !== state.themePreference
+    || next.resolvedTheme !== state.resolvedTheme
+    || next.accent !== state.accent
+    || next.syncedFromHost !== state.syncedFromHost;
+  const visualChanged = next.resolvedTheme !== state.resolvedTheme || next.accent !== state.accent;
+  state = next;
+  if (visualChanged) suppressThemeTransitions();
+  applyState(next);
+  if (changed) notify();
+}
+
+function refresh(options = {}) {
+  if (options.fromHost) {
+    override.theme = null;
+    override.accent = null;
+  }
+  publish(computeState());
+}
+
+function onStorage(event) {
+  if (event.key !== null && event.key !== THEME_KEY && event.key !== ACCENT_KEY) {
+    return;
+  }
+  refresh();
+}
+
+function onSystemChange() {
+  refresh();
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === "visible") {
+    setupHostObserver();
+    refresh();
+  }
+}
+
+function onWindowFocus() {
+  setupHostObserver();
+  refresh();
+}
+
+function bindGlobalListeners() {
+  if (globalBound) return;
+  globalBound = true;
+  window.addEventListener("storage", onStorage);
+  if (systemQuery) {
+    if (typeof systemQuery.addEventListener === "function") {
+      systemQuery.addEventListener("change", onSystemChange);
+    } else if (typeof systemQuery.addListener === "function") {
+      systemQuery.addListener(onSystemChange);
+    }
+  }
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("focus", onWindowFocus);
+}
+
+function setupHostObserver() {
+  const nextHost = getHostRoot();
+  if (nextHost !== hostRoot) {
+    if (hostObserver) {
+      hostObserver.disconnect();
+      hostObserver = null;
+    }
+    hostRoot = nextHost;
+  }
+  if (!hostRoot || hostObserver) return;
+  try {
+    hostObserver = new MutationObserver(() => {
+      refresh({ fromHost: true });
+    });
+    hostObserver.observe(hostRoot, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-accent", "data-theme-preference"],
+    });
+  } catch (error) {
+    hostObserver = null;
+  }
+}
+
+function ensureReady() {
+  if (ready) return;
+  ready = true;
+  if (!hostRoot) hostRoot = getHostRoot();
+  publish(computeState());
+}
+
+/** 启动主题同步；重复调用安全。 */
+export function initThemeSync() {
+  ensureReady();
+  bindGlobalListeners();
+  setupHostObserver();
+  refresh({ fromHost: true });
+}
+
+/** 当前外观快照。 */
+export function getAppearance() {
+  ensureReady();
+  return {
+    themePreference: state.themePreference,
+    resolvedTheme: state.resolvedTheme,
+    accent: state.accent,
+    syncedFromHost: state.syncedFromHost,
+  };
+}
+
+/** 设置主题偏好：system | light | dark。 */
+export function setThemePreference(preference) {
+  ensureReady();
+  if (!isThemeId(preference)) return getAppearance();
+  override.theme = preference;
+  persist(THEME_KEY, preference);
+  publish(computeState());
+  return getAppearance();
+}
+
+/** 设置强调色：blue | iris | teal | amber | rose。 */
+export function setAccentPreference(accent) {
+  ensureReady();
+  if (!isAccentId(accent)) return getAppearance();
+  override.accent = accent;
+  persist(ACCENT_KEY, accent);
+  publish(computeState());
+  return getAppearance();
+}
+
+/** 订阅外观变化，返回取消订阅函数。 */
+export function subscribeAppearance(listener) {
+  if (typeof listener !== "function") return () => {};
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+// 模块加载即应用一次，保证首帧脚本缺失或被覆盖时外观仍然正确。
+ensureReady();
