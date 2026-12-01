@@ -115,6 +115,7 @@ const STEP_TYPE_LABELS = {
   modbus_write: "写寄存器",
   delay: "延时",
   read_back: "读回确认",
+  modbus_read: "读取寄存器",
   check_point: "前置检查",
 };
 
@@ -478,6 +479,8 @@ export function mount(root, ctx, route) {
     execSource: "history",
     controlId: null,
     controlParams: {},
+    queryResults: new Map(),
+    queryFeedback: new Map(),
     pointScrollTop: 0,
     treeScrollTop: 0,
   };
@@ -1105,10 +1108,22 @@ export function mount(root, ctx, route) {
     if (auditsResult.status === "rejected") {
       console.warn("[devices] 控制审计加载失败", auditsResult.reason);
     }
-    return {
-      detail: detailResult.value,
-      audits: auditsResult.status === "fulfilled" && Array.isArray(auditsResult.value) ? auditsResult.value : [],
-    };
+    const detail = detailResult.value;
+    const audits = auditsResult.status === "fulfilled" && Array.isArray(auditsResult.value) ? auditsResult.value : [];
+    const missingSuccess = (detail?.controls || []).filter((control) =>
+      control.show_as_query && !audits.some((record) => record.control_template_id === control.id &&
+        record.status === "succeeded" && queryReadSteps(record).length));
+    const olderSuccesses = await Promise.allSettled(missingSuccess.map((control) =>
+      dataClient.data.listControlAudits({ device_id: deviceId, control_template_id: control.id, status: "succeeded", limit: 1 })));
+    for (const result of olderSuccesses) {
+      if (result.status !== "fulfilled") continue;
+      const record = result.value[0];
+      if (record && queryReadSteps(record).length && !audits.some((item) => item.exec_id === record.exec_id)) {
+        audits.push(record);
+      }
+    }
+    audits.sort((left, right) => (right.created_at || 0) - (left.created_at || 0));
+    return { detail, audits };
   }
 
   function applyDeviceDetail(detail, audits) {
@@ -1132,6 +1147,12 @@ export function mount(root, ctx, route) {
       state.controlId = detail.controls && detail.controls.length > 0 ? detail.controls[0].id : null;
     }
     if (previousDeviceId !== detail.id) state.controlParams = {};
+    const running = state.latestExec;
+    if (!controlPollExecId && running?.exec_id && !terminalStatus(running.status) &&
+        currentDeviceControl(running.control_template_id)?.show_as_query &&
+        !state.queryFeedback.has(queryKey(detail.id, running.control_template_id))) {
+      startControlPolling(running.exec_id);
+    }
   }
 
   async function loadDeviceDetail(deviceId, options = {}) {
@@ -2697,6 +2718,71 @@ export function mount(root, ctx, route) {
       : badge("存在阻塞条件", "danger", { icon: "x-circle" });
   }
 
+  function queryKey(deviceId, controlId) {
+    return JSON.stringify([deviceId, controlId]);
+  }
+
+  function queryReadSteps(execution) {
+    return (execution?.steps || []).filter((step) =>
+      step.type === "modbus_read" && !step.cleanup && step.status === "succeeded" && step.read_fields?.length);
+  }
+
+  function renderQueryResult(root, deviceId, controlId) {
+    if (!root || !root.isConnected) return;
+    const key = queryKey(deviceId, controlId);
+    const latest = state.latestExec?.control_template_id === controlId && state.latestExec.device_id === deviceId
+      ? state.latestExec
+      : null;
+    if (latest?.status === "succeeded" && queryReadSteps(latest).length) {
+      state.queryResults.set(key, latest);
+    }
+    const feedback = state.queryFeedback.get(key);
+    const audited = state.audits.filter((record) => record.control_template_id === controlId);
+    const lastAttempt = latest || audited[0];
+    const cached = state.queryResults.get(key);
+    const auditedSuccess = audited.find((record) => record.status === "succeeded" && queryReadSteps(record).length);
+    const success = cached && (!auditedSuccess || cached.created_at >= auditedSuccess.created_at) ? cached : auditedSuccess;
+    const signature = JSON.stringify([feedback, lastAttempt?.exec_id, lastAttempt?.status, lastAttempt?.error_message, success?.exec_id]);
+    if (root.dataset.resultSignature === signature) return;
+    root.dataset.resultSignature = signature;
+    root.replaceChildren();
+
+    let error = feedback?.error || "";
+    if (!error && lastAttempt && ["failed", "rejected", "unknown_timeout"].includes(lastAttempt.status)) {
+      error = lastAttempt.error_message || "查询失败";
+    }
+    if (error) root.append(buildNotice("danger", error, { testId: "device-query-error" }));
+    if (!error && (feedback?.pending || lastAttempt?.status === "accepted" || lastAttempt?.status === "running")) {
+      root.append(el("div", { class: "el-caption el-muted" }, "正在查询…"));
+    }
+    if (!success) return;
+    const steps = queryReadSteps(success);
+    const sampledAt = steps.at(-1).finished_at || success.finished_at;
+    const previous = Boolean(feedback || lastAttempt?.exec_id !== success.exec_id);
+    const definitions = currentDeviceControl(controlId)?.params || [];
+    const parameters = Object.entries(success.params || {}).map(([name, value]) => {
+      const parameter = definitions.find((item) => item.name === name);
+      return `${parameter?.label || name} ${fmtValue(value)}`;
+    });
+    root.append(el("div", { class: "el-caption el-muted", testId: "device-query-sample" },
+      [previous ? "上次成功结果" : "查询结果", ...parameters, `采样于 ${fmtDateTime(sampledAt)}`].join(" · ")));
+    const list = el("dl", { class: "el-devices-query-fields", testId: "device-query-fields" });
+    for (const step of steps) {
+      for (const field of step.read_fields) {
+        const value = [fmtValue(field.value), field.unit].filter(Boolean).join(" ");
+        list.append(el("div", null,
+          el("dt", null, field.name || field.id),
+          el("dd", { class: "el-mono" }, field.label ? `${field.label}（${value}）` : value),
+        ));
+      }
+    }
+    root.append(list);
+  }
+
+  function currentDeviceControl(controlId) {
+    return (state.device?.controls || []).find((control) => control.id === controlId);
+  }
+
   function renderControlTab(panel, device) {
     panel.replaceChildren();
     refs.controls = null;
@@ -2724,7 +2810,6 @@ export function mount(root, ctx, route) {
     });
     refs.execPanel = execPanel;
     wrap.append(execPanel);
-    renderExecStatus();
 
     const controls = Array.isArray(device.controls) ? device.controls : [];
     if (controls.length === 0) {
@@ -2737,7 +2822,8 @@ export function mount(root, ctx, route) {
       }));
       for (const child of wrap.children) child.style.flex = "none";
       panel.append(wrap);
-      refs.controls = { preRefs: new Map(), summaries: new Map(), submitButtons: new Map() };
+      refs.controls = { preRefs: new Map(), summaries: new Map(), submitButtons: new Map(), queryPanels: new Map() };
+      renderExecStatus();
       return;
     }
     if (!state.controlId || !controls.some((item) => item.id === state.controlId)) {
@@ -2748,6 +2834,7 @@ export function mount(root, ctx, route) {
     const preRefs = new Map();
     const summaries = new Map();
     const submitButtons = new Map();
+    const queryPanels = new Map();
 
     for (const control of controls) {
       const active = control.id === state.controlId;
@@ -2835,13 +2922,13 @@ export function mount(root, ctx, route) {
           if (def.max !== undefined) hints.push(`≤ ${def.max}`);
           if (def.default !== undefined) hints.push(`默认 ${def.default}`);
           form.append(field(
-            `${def.name}${def.required ? " *" : ""}`,
+            `${def.label || def.name}${def.required ? " *" : ""}`,
             controlNode,
             { hint: hints.join(" · ") || undefined },
           ));
         }
-        const submitBtn = button("提交控制", {
-          icon: "zap",
+        const submitBtn = button(control.show_as_query ? control.name : "提交控制", {
+          icon: control.show_as_query ? "search" : "zap",
           variant: "primary",
           testId: "control-submit",
           disabled: coreOffline() || device.health === "offline" || device.health === "disabled",
@@ -2857,10 +2944,19 @@ export function mount(root, ctx, route) {
           "div",
           { class: "el-devices-control-form-actions el-hstack el-wrap el-gap-8" },
           submitBtn,
-          el("span", { class: "el-caption el-muted" }, "控制下发会强制记录审计；unknown_timeout 时不得自动重试。"),
+          control.show_as_query ? null : el("span", { class: "el-caption el-muted" }, "控制下发会强制记录审计；unknown_timeout 时不得自动重试。"),
         );
         form.append(actions);
         card.append(form);
+        if (control.show_as_query) {
+          const queryPanel = el("div", {
+            class: "el-devices-query-result",
+            "aria-live": "polite",
+            testId: `device-query-result-${control.id}`,
+          });
+          queryPanels.set(control.id, queryPanel);
+          card.append(queryPanel);
+        }
       }
 
       if ((control.steps || []).length > 0) {
@@ -2889,7 +2985,9 @@ export function mount(root, ctx, route) {
     wrap.append(list);
     for (const child of wrap.children) child.style.flex = "none";
     panel.append(wrap);
-    refs.controls = { preRefs, summaries, submitButtons };
+    refs.controls = { preRefs, summaries, submitButtons, queryPanels };
+    updateControlsLive(device);
+    renderExecStatus();
   }
 
   async function submitControl(control, submitBtn) {
@@ -2903,15 +3001,28 @@ export function mount(root, ctx, route) {
       toast(collected.message, { tone: "warning", title: "参数校验失败" });
       return;
     }
+    const deviceId = state.device.id;
+    const key = queryKey(deviceId, control.id);
+    if (control.show_as_query) {
+      const pending = state.queryFeedback.get(key)?.pending;
+      const executing = state.latestExec?.device_id === deviceId && !terminalStatus(state.latestExec.status);
+      if (pending || (executing && controlPollExecId)) return;
+      state.queryFeedback.set(key, { pending: true });
+      renderExecStatus();
+    }
     setBusy(submitBtn, true);
     try {
       const record = await dataClient.devices.executeControl({
-        deviceId: state.device.id,
+        deviceId,
         controlTemplateId: control.id,
         params: collected.params,
         source: "api",
       });
-      if (!alive()) return;
+      if (control.show_as_query) {
+        state.queryFeedback.delete(key);
+        if (record.status === "succeeded" && queryReadSteps(record).length) state.queryResults.set(key, record);
+      }
+      if (!alive() || state.device?.id !== deviceId) return;
       state.latestExec = record;
       state.execSource = "live";
       controlPollAttempts = 0;
@@ -2923,10 +3034,16 @@ export function mount(root, ctx, route) {
           scheduleLiveRefresh(80);
         }
       } else {
-        toast(`控制「${control.name}」已受理，执行状态实时推进中。`, { tone: "info", title: "控制执行" });
+        if (!control.show_as_query) {
+          toast(`控制「${control.name}」已受理，执行状态实时推进中。`, { tone: "info", title: "控制执行" });
+        }
         startControlPolling(record.exec_id);
       }
     } catch (error) {
+      if (control.show_as_query) {
+        state.queryFeedback.set(key, { error: error?.message || "查询提交失败" });
+        if (state.device?.id === deviceId) renderExecStatus();
+      }
       console.warn("[devices] 控制下发失败", error);
       if (error && error.code === "STORAGE_UNAVAILABLE") {
         toast(`${error.message || "控制审计无法落盘"}（503 STORAGE_UNAVAILABLE）`, {
@@ -2943,12 +3060,16 @@ export function mount(root, ctx, route) {
       }
     } finally {
       if (submitBtn && submitBtn.isConnected) setBusy(submitBtn, false);
+      if (state.device?.id === deviceId) updateControlsLive(state.device);
     }
   }
 
   function renderExecStatus() {
     const panel = refs.execPanel;
     if (!panel || !panel.isConnected) return;
+    for (const [controlId, root] of refs.controls?.queryPanels || []) {
+      renderQueryResult(root, state.deviceId, controlId);
+    }
     panel.replaceChildren();
     const exec = state.latestExec;
     if (exec && exec.status) {
@@ -3038,6 +3159,10 @@ export function mount(root, ctx, route) {
       }
       if (step.error) {
         item.append(el("div", { class: "el-devices-step-error", style: { color: "var(--godesk-danger)" } }, step.error));
+        for (const field of step.read_fields || []) {
+          item.append(el("div", { class: "el-caption el-muted" },
+            `${field.name || field.id} · ${field.error || fmtValue(field.value)}`));
+        }
       }
       list.append(item);
     }
@@ -3060,20 +3185,39 @@ export function mount(root, ctx, route) {
     controlPollAttempts = 0;
   }
 
+  function pauseQueryPolling() {
+    const latest = state.latestExec;
+    if (!latest || !currentDeviceControl(latest.control_template_id)?.show_as_query) return;
+    state.queryFeedback.set(queryKey(latest.device_id, latest.control_template_id), {
+      error: "暂未取得查询状态，请在控制审计中查看最终结果。",
+    });
+    if (state.device) updateControlsLive(state.device);
+    renderExecStatus();
+  }
+
   function startControlPolling(execId) {
     stopControlPolling();
     if (!execId) return;
     controlPollExecId = execId;
     controlPollAttempts = 0;
+    if (state.device) updateControlsLive(state.device);
     const poll = async () => {
       if (destroyed || controlPollExecId !== execId) return;
       try {
         const control = await dataClient.devices.getControlStatus(execId);
         if (destroyed || controlPollExecId !== execId) return;
+        if (!state.device || (control.device_id && control.device_id !== state.device.id)) {
+          stopControlPolling();
+          return;
+        }
         state.latestExec = control;
         state.execSource = "live";
         if (terminalStatus(control.status)) {
+          if (control.status === "succeeded" && queryReadSteps(control).length) {
+            state.queryResults.set(queryKey(control.device_id, control.control_template_id), control);
+          }
           stopControlPolling();
+          updateControlsLive(state.device);
           if (control.status === "unknown_timeout") {
             if (!state.audits.some((item) => item.exec_id === control.exec_id)) {
               state.audits = [control, ...state.audits];
@@ -3101,6 +3245,7 @@ export function mount(root, ctx, route) {
           controlPollTimer = setTimeout(poll, 700);
         } else {
           stopControlPolling();
+          pauseQueryPolling();
           toast("控制状态轮询已达到上限，请稍后在控制审计中查看最终结果。", {
             tone: "warning",
             title: "轮询暂停",
@@ -3110,7 +3255,10 @@ export function mount(root, ctx, route) {
         console.warn("[devices] 控制状态轮询失败", error);
         controlPollAttempts += 1;
         if (controlPollAttempts < 5) controlPollTimer = setTimeout(poll, 800);
-        else stopControlPolling();
+        else {
+          stopControlPolling();
+          pauseQueryPolling();
+        }
       }
     };
     controlPollTimer = setTimeout(poll, 420);
@@ -3150,7 +3298,9 @@ export function mount(root, ctx, route) {
       if (summaryWrap) summaryWrap.replaceChildren(controlSummaryBadge(control));
       const submitBtn = refs.controls.submitButtons.get(control.id);
       if (submitBtn) {
-        submitBtn.disabled = coreOffline() || detail.health === "offline" || detail.health === "disabled";
+        const pendingQuery = control.show_as_query &&
+          (state.queryFeedback.get(queryKey(detail.id, control.id))?.pending || Boolean(controlPollExecId));
+        submitBtn.disabled = coreOffline() || detail.health === "offline" || detail.health === "disabled" || Boolean(pendingQuery);
       }
     }
   }
@@ -3797,6 +3947,8 @@ export function mount(root, ctx, route) {
     state.controlParams = {};
     state.templates = [];
     state.templatesLoaded = false;
+    state.queryResults.clear();
+    state.queryFeedback.clear();
     state.channelId = null;
     state.deviceId = null;
     clearPointSelection();

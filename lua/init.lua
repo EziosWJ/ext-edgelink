@@ -101,6 +101,7 @@ local routes = {
   { "GET", "/points" },
   { "GET", "/faults" },
   { "GET", "/controls" },
+  { "POST", "/controls/execute" },
   { "GET", "/history" },
   { "GET", "/config/active" },
   { "GET", "/config/draft" },
@@ -124,6 +125,10 @@ for _, route in ipairs(routes) do
     return proxy(request, route_path, route_method)
   end)
 end
+
+host.app.route("GET", "/controls/{exec_id}", function(request)
+  return proxy(request, "/controls/" .. url_encode(request.params.exec_id), "GET")
+end)
 
 host.app.route("GET", "/config/revisions/{revision}", function(request)
   return proxy(request, "/config/revisions/" .. url_encode(request.params.revision), "GET")

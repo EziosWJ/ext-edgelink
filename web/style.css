@@ -7288,6 +7288,37 @@ html.el-theme-switching *::after {
   gap: 6px;
 }
 
+.el-devices-query-result {
+  display: grid;
+  gap: 6px;
+}
+
+.el-devices-query-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0 12px;
+  margin: 0;
+}
+
+.el-devices-query-fields > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--el-border-soft);
+}
+
+.el-devices-query-fields dt {
+  color: var(--godesk-muted);
+}
+
+.el-devices-query-fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .el-devices-control-steps {
   display: flex;
   flex-direction: column;

@@ -1328,6 +1328,7 @@ export function createHttpAdapter(options = {}) {
           name: control.name,
           description: control.description || "",
           params: clone(control.params || []),
+          show_as_query: control.show_as_query === true,
           preconditions,
           steps: (control.steps || []).map(controlStep),
           cleanup_steps: (control.cleanup_steps || []).map(controlStep),
@@ -1363,6 +1364,8 @@ export function createHttpAdapter(options = {}) {
       summary = "写 FC" + String(step.function_code).padStart(2, "0") + " @ " + step.address + " = " + step.value_expr;
     } else if (step.type === "delay") {
       summary = "等待 " + step.delay_ms + "ms";
+    } else if (step.type === "modbus_read") {
+      summary = "读取 " + step.quantity + " 个寄存器 · FC" + String(step.function_code).padStart(2, "0") + " @ " + step.address;
     } else if (step.type === "read_back") {
       summary = "读回 FC" + String(step.function_code).padStart(2, "0") + " @ " + step.address;
     } else if (step.type === "check_point") {
@@ -1746,31 +1749,17 @@ export function createHttpAdapter(options = {}) {
     const input = filter || {};
     const [fetched, data] = await Promise.all([
       request("GET", "/controls", {
-        query: { device_id: input.device_id || input.deviceId, status: input.status, limit: 1000 },
+        query: {
+          device_id: input.device_id || input.deviceId,
+          control_template_id: input.control_template_id,
+          status: input.status,
+          limit: input.control_template_id && input.limit === 1 && !input.q ? 1 : 1000,
+        },
       }),
       snapshot(),
     ]);
     const { deviceNames } = namesFromBundle(data.active || {});
-    let items = asArray(fetched).map((item) => ({
-      exec_id: item.exec_id,
-      device_id: item.device_id,
-      device_name: deviceNames.get(item.device_id) || item.device_id,
-      control_template_id: item.control_template_id,
-      control_name: item.control_template_id,
-      source: item.source,
-      status: item.status,
-      error_code: item.error_code || "",
-      error_message: item.error_message || "",
-      params: item.params || {},
-      created_at: toMs(item.created_at),
-      finished_at: toMs(item.finished_at),
-      steps: (item.steps || []).map((step) => {
-        const copy = clone(step);
-        copy.step_id = step.id || step.step_id;
-        return copy;
-      }),
-      cleanup_error: item.cleanup_error || "",
-    }));
+    let items = asArray(fetched).map((item) => normalizeControlRecord(item, deviceNames));
     if (input.q) {
       const q = String(input.q).toLowerCase();
       items = items.filter((item) =>
@@ -1871,11 +1860,10 @@ export function createHttpAdapter(options = {}) {
     })));
   }
 
-  async function controlRecord(record) {
-    const active = await getActive().catch(() => ({}));
-    const { deviceNames } = namesFromBundle(active);
+  function normalizeControlRecord(record, deviceNames) {
     return {
       exec_id: record.exec_id,
+      idempotency_key: record.idempotency_key,
       device_id: record.device_id,
       device_name: deviceNames.get(record.device_id) || record.device_id,
       control_template_id: record.control_template_id,
@@ -1884,16 +1872,23 @@ export function createHttpAdapter(options = {}) {
       status: record.status,
       error_code: record.error_code || "",
       error_message: record.error_message || "",
-      params: record.params || {},
+      params: record.params_json || record.params || {},
       created_at: toMs(record.created_at),
       finished_at: toMs(record.finished_at),
       steps: (record.steps || []).map((step) => {
         const copy = clone(step);
         copy.step_id = step.id || step.step_id;
+        copy.started_at = toMs(step.started_at);
+        copy.finished_at = toMs(step.finished_at);
         return copy;
       }),
       cleanup_error: record.cleanup_error || "",
     };
+  }
+
+  async function controlRecord(record) {
+    const active = await getActive().catch(() => ({}));
+    return normalizeControlRecord(record, namesFromBundle(active).deviceNames);
   }
 
   /* ------------------------------ domains ------------------------------ */
@@ -1971,7 +1966,12 @@ export function createHttpAdapter(options = {}) {
         const full = await request("GET", "/controls/" + encodeURIComponent(String(record.exec_id))).catch(() => record);
         return controlRecord(full);
       }
-      return controlRecord(record || {});
+      return controlRecord({
+        device_id: requestBody.deviceId || requestBody.device_id,
+        control_template_id: requestBody.controlTemplateId || requestBody.control_template_id,
+        params: requestBody.params || {},
+        ...record,
+      });
     },
     getControlStatus: async (execId) => {
       const record = await request("GET", "/controls/" + encodeURIComponent(String(execId)));

@@ -143,6 +143,7 @@ const STEP_TYPE_LABELS = {
   modbus_write: "写寄存器",
   delay: "延时等待",
   read_back: "读回校验",
+  modbus_read: "读取寄存器",
   check_point: "前置检查",
 };
 
@@ -3103,6 +3104,14 @@ export function mount(root, ctx, route) {
         empty: "无步骤记录",
       }),
     );
+
+    for (const step of steps) {
+      if (!step.read_fields?.length) continue;
+      wrap.append(jsonBlock(step.read_fields, {
+        title: `${step.step_id} · 读取字段${step.attempt ? `（第 ${step.attempt} 次）` : ""}`,
+        maxHeight: 220,
+      }));
+    }
 
     if (audit.cleanup_error) {
       wrap.append(
